@@ -12,6 +12,7 @@ float random(vec2 st) {
     return fract(sin(dot(st.xy, vec2(12.9898, 78.233))) * 43758.5453123);
 }
 
+// ---------------- NOISE ----------------
 float noise(vec2 st) {
     vec2 i = floor(st);
     vec2 f = fract(st);
@@ -24,28 +25,40 @@ float noise(vec2 st) {
     vec2 u = f * f * (3.0 - 2.0 * f);
 
     return mix(a, b, u.x) +
-            (c - a) * u.y * (1.0 - u.x) +
-            (d - b) * u.x * u.y;
+           (c - a) * u.y * (1.0 - u.x) +
+           (d - b) * u.x * u.y;
 }
 
-// Fractional Brownian Motion for clouds/fog
-float fbm(vec2 pos) {
-    float v = 0.0;
-    float a = 0.5;
-    vec2 shift = vec2(100.0);
-    mat2 rot = mat2(cos(0.5), sin(0.5), -sin(0.5), cos(0.5));
-    for (int i = 0; i < 4; ++i) {
-        v += a * noise(pos);
-        pos = rot * pos * 2.0 + shift;
-        a *= 0.5;
+// ------------- FBM (Cloud Look) -------------
+float fbm(vec2 st) {
+    float value = 0.0;
+    float amplitude = 0.5;
+
+    for (int i = 0; i < 5; i++) {
+        value += amplitude * noise(st);
+        st *= 2.0;
+        amplitude *= 0.5;
     }
-    return v;
+
+    return value;
 }
 
-// Draw a soft glowing dot
-float glow(vec2 p, vec2 center, float size, float intensity) {
-    float d = length(p - center);
-    return intensity / (d * d * size + 0.001);
+// ------------- CROSS GLOW ---------------
+float crossGlow(vec2 uv, vec2 center, float size, float intensity) {
+    vec2 d = abs(uv - center);
+
+    // Horizontal beam
+    float h = intensity / (d.y * d.y * size + 0.0005);
+
+    // Vertical beam
+    float v = intensity / (d.x * d.x * size + 0.0005);
+
+    return h * v;
+}
+// ------------- SOFT STAR ---------------
+float glow(vec2 uv, vec2 center, float size, float intensity) {
+    float d = length(uv - center);
+    return intensity / (d * d * size + 0.0005);
 }
 
 // Draw a line segment
@@ -57,113 +70,187 @@ float segment(vec2 p, vec2 a, vec2 b, float r) {
 
 // --- Effects ---
 
-vec4 drawClearDay(vec2 uv) {
-    vec3 col = vec3(0.0);
-    float t = u_time * 0.2;
-    
-    // Sun rays / floating amber dust
-    for(float i=0.0; i<15.0; i++) {
-        float speed = 0.1 + random(vec2(i, 0.0)) * 0.1;
-        vec2 p = vec2(
-            fract(random(vec2(1.0, i)) + sin(t*speed)*0.1),
-            fract(random(vec2(i, 2.0)) - t * speed * 0.5)
-        );
-        float size = 50.0 + random(vec2(i))*100.0;
-        float g = glow(uv, p, size, 0.005);
-        
-        // Sway
-        p.x += sin(t + i)*0.05;
-        col += vec3(1.0, 0.8, 0.2) * g;
-    }
-    
-    // Subtle heat haze noise
-    float n = fbm(uv * 5.0 + t);
-    col += vec3(1.0, 0.8, 0.4) * n * 0.03;
+// ------------- RADIAL RAYS --------------
+float sunRays(vec2 uv, vec2 sunPos) {
 
-    return vec4(col, min(1.0, dot(col, vec3(0.333))));
+    vec2 diff = uv - sunPos;
+    float angle = atan(diff.y, diff.x);
+    float dist  = length(diff);
+
+    // Create beam pattern using angle
+    float rays = sin(angle * 40. + u_time * 0.6);
+
+    rays = smoothstep(0.7, 1.0, rays);
+
+    // Fade rays outward
+    float fade = exp(-dist * 3.0);
+
+    return rays * fade;
+}
+
+// ------------ SUN GLOW ------------------
+float sunGlow(vec2 uv, vec2 sunPos) {
+    float d = length(uv - sunPos);
+    return 0.02 / (d * d + 0.009);
+}
+
+vec4 drawClearDay(vec2 uv) {
+
+    // ---- Sky Gradient ----
+    vec3 skyTop    = vec3(0.070,0.507,1.000);   // deep sky blue
+    vec3 skyBottom = vec3(0.806,0.888,1.000);    // horizon glow
+    
+    vec3 color = mix(skyBottom, skyTop, uv.y);
+
+    // ---- Sun position ----
+    vec2 sunPos = vec2(0.460,-0.05);
+
+    // ---- Sun glow ----
+    float glow = sunGlow(uv, sunPos);
+
+    // ---- Rays ----
+    float rays = sunRays(uv, sunPos);
+
+    // ---- Combine ----
+    vec3 sunColor = vec3(1.0, 0.95, 0.8);
+
+    color += sunColor * glow;
+    color += sunColor * rays * 0.5;
+
+    // Tone soften (for UI)
+    color = pow(color, vec3(0.9));
+
+    return vec4(color * 0.5, 1.0);
 }
 
 vec4 drawClearNight(vec2 uv) {
-    vec3 col = vec3(0.0);
-    float t = u_time * 0.5;
-    
-    for(float i=0.0; i<40.0; i++) {
-        vec2 p = vec2(random(vec2(i, 0.0)), random(vec2(0.0, i)) * 0.8);
-        float twinkle = sin(t * (1.0 + random(vec2(i))) + i) * 0.5 + 0.5;
-        float g = glow(uv, p, 1000.0, 0.002 * twinkle);
-        
-        // Cross points
-        float cross = max(
-            smoothstep(0.02, 0.0, length(uv.y - p.y) * length(uv.x - p.x) * 100.0),
-            0.0
+    // ----- Sky gradient -----
+    vec3 col = mix(
+        vec3(0.02, 0.03, 0.10),  // deep night
+        vec3(0.05, 0.07, 0.20),  // upper sky
+        uv.y
+    );
+
+    float t = u_time * 0.6;
+
+    // ----- Small twinkling stars -----
+    for(float i = 0.0; i < 40.0; i++) {
+        vec2 p = vec2(
+            random(vec2(i, 1.0)),
+            random(vec2(1.0, i))
         );
-        col += vec3(1.0) * (g + cross * 0.1 * twinkle);
+
+        float twinkle = sin(t * (1.0 + i * 0.1)) * 0.5 + 0.5;
+
+        float star = glow(uv, p, 1500.0, 0.002 * twinkle);
+
+        col += vec3(1.0) * star;
     }
 
-    return vec4(col, min(1.0, dot(col, vec3(0.333))));
+    // ----- Main glowing hero star -----
+    vec2 mainStar = vec2(0.7, 0.75);
+
+    float glow = glow(uv, mainStar, 800.0, 0.02);
+    float cross = crossGlow(uv, mainStar, 12000.0, 0.003);
+
+    col += vec3(1.0, 0.95, 0.8) * (glow + cross);
+
+    // Soft tone mapping
+    col = pow(col, vec3(0.8));
+
+    return vec4(col, 1.0);
 }
 
 vec4 drawClouds(vec2 uv) {
-    vec2 pos = uv * 3.0;
-    pos.x += u_time * 0.05; // horizontal drift
+    // Slow drifting motion
+    vec2 movement = vec2(u_time * 0.05, 0.0);
+
+    // Generate cloud density
+    float clouds = fbm(uv * 3.0 + movement);
+
+    // Smooth cloud shape
+    clouds = smoothstep(0.4, 0.8, clouds);
+
+    // Sky background (adjust per weather)
+    vec3 skyColor = vec3(0.091,0.235,0.850); // daytime blue
+    vec3 fogColor = vec3(0.970,0.968,0.935); // fog white
+
+    // Blend clouds over sky
+    vec3 color = (mix(skyColor, fogColor, clouds * 0.7) * 0.8);
     
-    float q = fbm(pos);
-    float f = fbm(pos + q + u_time * 0.02);
-    
-    vec3 col = vec3(1.0); // White clouds
-    float alpha = smoothstep(0.3, 0.7, f) * 0.15; // low opacity
-    
-    return vec4(col * alpha, alpha);
+    return vec4(color, 1.0);
 }
 
 vec4 drawRain(vec2 uv, float drops, float speed, float slant) {
+
     vec3 col = vec3(0.0);
     float alpha = 0.0;
     float t = u_time * speed;
-    
-    for(float i=0.0; i<drops; i++) {
+
+    for(float i = 0.0; i < 200.0; i++) {
+
+        if (i > drops) break;
+
+        // Random horizontal position
         float x = random(vec2(i, 0.0));
-        float yOffset = random(vec2(0.0, i));
-        
-        // Falling motion with slant
+
+        // Random drop length
+        float len = 0.03 + random(vec2(i, 2.0)) * 0.07;
+
+        // Random falling speed
+        float dropSpeed = 0.5 + random(vec2(i, 3.0));
+
+        // Random vertical start offset
+        float yOffset = random(vec2(4.0, i));
+
+        // Apply slant transform
         vec2 p = uv;
-        p.x -= p.y * slant;
-        
-        float cellY = fract(p.y * 5.0 - t * (1.0 + x * 0.2) + yOffset);
-        float cellX = fract(p.x * 15.0 - x); // density
-        
-        if (cellX < 0.01 && cellY < 0.2) {
-            float lineAlpha = (0.2 - cellY) * 5.0 * 0.4;
-            col += vec3(0.5, 0.8, 1.0) * lineAlpha;
-            alpha += lineAlpha;
-        }
+        //p.x -= p.y * slant;
+        p.x -= p.y * slant + sin(u_time + x * 10.0) * 0.002;
+
+        // Drop position
+        float y = fract(p.y - t * dropSpeed + yOffset);
+
+        // Horizontal thinness
+        float dx = abs(p.x - x);
+
+        float thickness = 0.002 + random(vec2(i, 5.0)) * 0.003;
+
+        float line = smoothstep(thickness, 0.0, dx)
+                   * smoothstep(len, 0.0, y);
+
+        float intensity = 0.3 + random(vec2(i, 6.0)) * 0.4;
+
+        col += vec3(0.6, 0.8, 1.0) * line * intensity;
+        alpha += line * intensity;
     }
-    
-    return vec4(col, min(1.0, alpha));
+
+    return vec4(col, clamp(alpha, 0.0, 1.0));
 }
 
 vec4 drawSnow(vec2 uv) {
+    uv.y = 1.0 - uv.y;
     vec3 col = vec3(0.0);
     float alpha = 0.0;
     float t = u_time * 0.3;
     
-    for(float i=0.0; i<30.0; i++) {
+    for(float i=0.0; i<10.0; i++) {
         float x = random(vec2(i, 0.0));
         float yOffset = random(vec2(0.0, i));
-        float sway = sin(t * 2.0 + i) * 0.05;
+        float sway = sin(t * 3.0 + i) * 0.05;
         
         vec2 p = vec2(
             fract(x + sway),
             fract(yOffset - t * (1.0 + x*0.5))
         );
         
-        float size = 800.0 + random(vec2(i))*400.0;
+        float size = 850.0 + random(vec2(i))*400.0;
         float g = glow(uv, p, size, 0.01);
         col += vec3(1.0) * g;
         alpha += g;
     }
     
-    return vec4(col, min(1.0, alpha * 2.0));
+    return vec4(col, min(1.0, alpha * 0.7));
 }
 
 vec4 drawThunderstorm(vec2 uv) {
@@ -203,15 +290,16 @@ vec4 drawFog(vec2 uv) {
 }
 
 void main() {
-    vec2 uv = FlutterFragCoord().xy / u_resolution;
+    // Standard 0.0 -> 1.0 coordinates for placement and layout
+    vec2 uv = FlutterFragCoord().xy / u_resolution.xy;
     
     vec4 result;
     
     if (u_type < 0.5) result = drawClearDay(uv);           // 0
     else if (u_type < 1.5) result = drawClearNight(uv);    // 1
-    else if (u_type < 2.5) result = drawClouds(uv);        // 2
-    else if (u_type < 3.5) result = drawRain(uv, 15.0, 0.8, 0.05); // 3 (Drizzle)
-    else if (u_type < 4.5) result = drawRain(uv, 25.0, 1.2, 0.1);  // 4 (Rain)
+    else if (u_type < 2.5) result = drawClouds(uv);       // 2
+    else if (u_type < 3.5) result = drawRain(uv, 15.0, 0.8, 0.15); // 3 (Drizzle)
+    else if (u_type < 4.5) result = drawRain(uv, 50.0, 1.5, 0.1);  // 4 (Rain)
     else if (u_type < 5.5) result = drawSnow(uv);          // 5
     else if (u_type < 6.5) result = drawThunderstorm(uv);  // 6
     else result = drawFog(uv);                             // 7
