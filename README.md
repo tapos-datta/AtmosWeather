@@ -1,5 +1,5 @@
 <div align="center">
-  <h1>Weather App</h1>
+  <h1>AtmosWeather</h1>
   <p>A beautiful, modern weather application built with Flutter, featuring high-performance GPU-accelerated animated backgrounds using true GLSL Fragment Shaders.</p>
 </div>
 
